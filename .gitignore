@@ -1,0 +1,65 @@
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# Editors / IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# Node / pnpm
+node_modules/
+.pnpm-store/
+.pnpm-debug.log*
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Build outputs
+dist/
+build/
+out/
+.next/
+.turbo/
+.cache/
+.parcel-cache/
+coverage/
+*.tsbuildinfo
+
+# Env / local secrets
+.env
+.env.*
+!.env.example
+
+# Prisma
+packages/db/prisma/migrations/dev-*
+packages/db/.prisma/
+
+# Logs
+logs/
+*.log
+
+# Runtime data (本地真实运行目录,不进版本库)
+runtime/workspaces/
+runtime/pi-sessions/
+runtime/trash/
+runtime/logs/
+
+# Test artifacts
+*.lcov
+playwright-report/
+test-results/
+# Playwright storageState · 含 admin session cookie · 绝不能进 git
+apps/web/tests/e2e/.auth/
+# Playwright MCP browser session console logs(调试痕迹 · 不入库)
+.playwright-mcp/
+# 临时调试截图(M3-M11 开发期遗留 · 进 assets/screens 是规范资产,根目录是调试痕迹)
+/*.png
+
+# Misc
+.eslintcache
+.tmp/
+tmp/

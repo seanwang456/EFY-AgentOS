@@ -1,0 +1,545 @@
+// Prisma schema · 第一版
+// 来源:docs/05 §2。如需修改请同步更新规范文档。
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model Tenant {
+  id                 String   @id @default(cuid())
+  name               String
+  slug               String   @unique
+  auditRetentionDays Int      @default(90)
+  createdAt          DateTime @default(now())
+
+  users            User[]
+  workspaces       Workspace[]
+  invitations      Invitation[]
+  skills           Skill[]
+  memories         Memory[]
+  scheduledTasks   ScheduledTask[]
+  llmConfig        TenantLlmConfig?
+  memoryConfig     TenantMemoryConfig?
+  mcpServerConfigs McpServerConfig[]
+
+  @@map("tenants")
+}
+
+model User {
+  id           String    @id @default(cuid())
+  tenantId     String
+  email        String    @unique
+  name         String
+  avatar       String?
+  role         String    @default("local_admin")
+  systemRole   String    @default("member") // member | admin
+  passwordHash String? // bcrypt cost 12;OAuth/SSO 模式可为 null
+  lastLoginAt  DateTime?
+  status       String    @default("active") // active | suspended | deleted
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  tenant                Tenant                @relation(fields: [tenantId], references: [id])
+  workspaces            Workspace[]
+  memberships           WorkspaceMembership[]
+  conversations         Conversation[]
+  files                 FileObject[]
+  auditLogs             AuditLog[]
+  sessions              AuthSession[]
+  sentInvites           Invitation[]          @relation("InvitationInviter")
+  memoriesCreated       Memory[]              @relation("MemoryCreator")
+  memoriesPersonal      Memory[]              @relation("MemoryPersonalOwner")
+  scheduledTasksCreated ScheduledTask[]       @relation("TaskCreator")
+  skillsCreated         Skill[]               @relation("SkillCreator")
+
+  @@index([tenantId])
+  @@map("users")
+}
+
+model AuthSession {
+  id        String    @id @default(cuid())
+  userId    String
+  tokenHash String    @unique // 实际 token 的 sha256(hex);cookie 里存原 token
+  userAgent String?
+  ipAddress String?
+  createdAt DateTime  @default(now())
+  expiresAt DateTime
+  revokedAt DateTime?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, revokedAt])
+  @@map("auth_sessions")
+}
+
+model Invitation {
+  id               String    @id @default(cuid())
+  tenantId         String
+  email            String // 被邀请的 email
+  inviterUserId    String // 必须是 admin
+  tokenHash        String    @unique // 一次性邀请 token 的 sha256
+  systemRole       String    @default("member") // 注册后给的 systemRole
+  workspaceId      String? // 可选:同时加入这个 workspace
+  workspaceRole    String? // owner | member | viewer,workspaceId 必填时也必填
+  expiresAt        DateTime
+  acceptedAt       DateTime?
+  acceptedByUserId String? // 注册后填回
+  revokedAt        DateTime? // admin 可主动撤销
+  createdAt        DateTime  @default(now())
+
+  tenant  Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  inviter User   @relation("InvitationInviter", fields: [inviterUserId], references: [id])
+
+  @@index([tenantId, acceptedAt])
+  @@map("invitations")
+}
+
+model Workspace {
+  id        String   @id @default(cuid())
+  tenantId  String
+  userId    String
+  name      String   @default("private")
+  type      String   @default("private") // private | department | project
+  scope     String   @default("user") // user | shared | global
+  rootPath  String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  tenant         Tenant                @relation(fields: [tenantId], references: [id])
+  user           User                  @relation(fields: [userId], references: [id])
+  memberships    WorkspaceMembership[]
+  conversations  Conversation[]
+  files          FileObject[]
+  skills         Skill[]
+  memories       Memory[]
+  scheduledTasks ScheduledTask[]
+
+  @@index([tenantId, userId])
+  @@map("workspaces")
+}
+
+model WorkspaceMembership {
+  id          String   @id @default(cuid())
+  userId      String
+  workspaceId String
+  role        String   @default("member") // owner | member | viewer
+  createdAt   DateTime @default(now())
+
+  user      User      @relation(fields: [userId], references: [id])
+  workspace Workspace @relation(fields: [workspaceId], references: [id])
+
+  @@unique([userId, workspaceId])
+  @@index([workspaceId])
+  @@map("workspace_memberships")
+}
+
+model Conversation {
+  id                   String    @id @default(cuid())
+  tenantId             String
+  userId               String
+  workspaceId          String
+  title                String
+  status               String    @default("active") // active | archived | deleted | broken
+  cwd                  String
+  sessionDir           String
+  piSessionId          String?
+  piSessionFile        String?
+  piSessionName        String?
+  messageCount         Int       @default(0)
+  runtimeStatus        String    @default("idle") // idle | starting | streaming | error | stopped
+  /// v0.2 M16 PR4 · 创建时锁定的 runtime 名(红线 50)· 不可中途切换 · 默认 'pi'
+  runtime              String    @default("pi")
+  /// per-conversation 工具覆盖;空数组 = 不覆盖,沿用 RuntimeConfig.allowedTools
+  allowedToolsOverride String[]  @default([])
+  /// v0.2 M13 · 会话血缘 · 根 conv 为 null;子 conv 指向父 conv
+  parentConversationId String?
+  /// 'branch' | 'resume' | 'compress' | 'subagent' | null;parentConversationId 非空时必填
+  lineageReason        String?
+  /// v0.2.2 M14 PR5 · sub-agent 深度 · 0 = 主 agent · 1 = 子 agent · 不允许 ≥ 2(红线 40)
+  agentDepth           Int       @default(0)
+  lastOpenedAt         DateTime?
+  deletedAt            DateTime?
+  archivedAt           DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  user           User            @relation(fields: [userId], references: [id])
+  workspace      Workspace       @relation(fields: [workspaceId], references: [id])
+  messages       Message[]
+  events         AgentEvent[]
+  taskExecutions TaskExecution[]
+  parent         Conversation?   @relation("ConversationLineage", fields: [parentConversationId], references: [id], onDelete: SetNull)
+  children       Conversation[]  @relation("ConversationLineage")
+
+  @@index([userId, status])
+  @@index([workspaceId])
+  @@index([parentConversationId])
+  @@map("conversations")
+}
+
+model Message {
+  id             String   @id @default(cuid())
+  conversationId String
+  role           String // user | assistant | system | tool
+  content        String
+  status         String   @default("completed") // pending | streaming | completed | interrupted | error
+  piEntryId      String?
+  raw            Json?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  /// v0.2 M13 · STORED tsvector(由 PG GENERATED 自动维护)· Prisma 客户端只读不写;
+  /// session_search 走 raw SQL 直查此列。详 docs/v0.2/20-memory.md §3.1。
+  contentTsv     Unsupported("tsvector")?
+
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+
+  @@index([conversationId, createdAt])
+  @@map("messages")
+}
+
+model AgentEvent {
+  id             String   @id @default(cuid())
+  conversationId String
+  type           String
+  requestId      String?
+  messageId      String?
+  raw            Json
+  createdAt      DateTime @default(now())
+
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+
+  @@index([conversationId, createdAt])
+  @@map("agent_events")
+}
+
+model FileObject {
+  id             String    @id @default(cuid())
+  tenantId       String
+  userId         String
+  workspaceId    String
+  name           String
+  relativePath   String
+  absolutePath   String
+  kind           String // file | directory
+  mimeType       String?
+  extension      String?
+  size           BigInt    @default(0)
+  checksumMd5    String?
+  checksumSha256 String?
+  status         String    @default("active") // active | deleted | missing
+  /// v0.2 M14 PR-A · 共享文件夹标记 · 'readonly' | 'collab' | null(workspace 自有文件)
+  /// 入库时由 FilesService.upload / FileWatcherService 按路径前缀判断
+  tenantSharedKind String?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+  deletedAt      DateTime?
+
+  user      User      @relation(fields: [userId], references: [id])
+  workspace Workspace @relation(fields: [workspaceId], references: [id])
+
+  @@unique([workspaceId, relativePath])
+  @@index([workspaceId, status])
+  @@index([tenantId, tenantSharedKind])
+  @@map("file_objects")
+}
+
+model RuntimeConfig {
+  id                 String   @id @default(cuid())
+  tenantId           String
+  userId             String
+  piPath             String?
+  piNpmPackage       String   @default("@mariozechner/pi-coding-agent")
+  piVersion          String   @default("0.73.1")
+  workspaceRoot      String
+  sessionRoot        String
+  connectionMode     String   @default("sse")
+  allowedTools       String[]
+  disabledTools      String[]
+  /// v0.2 M12 PR3 · bash 沙箱策略(admin 通过 /settings?tab=sandbox 配)· null = 用默认值
+  /// 结构 { allowedPaths?: string[]; customBlockPatterns?: string[]; networkAuditEnabled?: boolean }
+  bashSandboxRules   Json?
+  /// v0.2 M16 PR4 · 默认 runtime 名(admin /settings?tab=runtime 配)· 新建对话写入 Conversation.runtime
+  /// 仅影响新对话(红线 51)· 已有对话保持原 runtime 至结束
+  activeRuntime      String   @default("pi")
+  idleTimeoutSeconds Int      @default(900)
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  @@unique([tenantId, userId])
+  @@map("runtime_configs")
+}
+
+model RuntimeLog {
+  id             String   @id @default(cuid())
+  userId         String?
+  conversationId String?
+  level          String // info | warn | error
+  message        String
+  raw            Json?
+  createdAt      DateTime @default(now())
+
+  @@index([userId, createdAt])
+  @@map("runtime_logs")
+}
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  tenantId   String
+  userId     String?
+  action     String
+  targetType String
+  targetId   String?
+  before     Json?
+  after      Json?
+  metadata   Json?
+  createdAt  DateTime @default(now())
+
+  user User? @relation(fields: [userId], references: [id])
+
+  @@index([tenantId, createdAt(sort: Desc)])
+  @@index([tenantId, action, createdAt(sort: Desc)])
+  @@map("audit_logs")
+}
+
+// M7 · docs/13-skills.md §2.1
+model Skill {
+  id                     String    @id @default(cuid())
+  tenantId               String
+  scope                  String // 'system' | 'workspace'
+  workspaceId            String?
+  name                   String // 来自 SKILL.md frontmatter,租户内 + scope 内唯一
+  description            String
+  allowedTools           Json? // 数组或 null;null = 允许全部工具
+  disableModelInvocation Boolean   @default(false)
+  path                   String // 绝对路径,EFY 写入的真实目录
+  source                 String    @default("efy") // efy | imported | external
+  raw                    Json? // frontmatter 快照
+  createdByUserId        String?
+  /// v0.2 M14 PR-B · 发布到租户库的时间戳(null = 未发布)
+  publishedToTenantAt    DateTime?
+  /// v0.2 M14 PR-B · 安装来源的 catalog skill id(自创建为 null · 从 catalog 安装才填)
+  sourceCatalogSkillId   String?
+  /// v0.2 M14 PR-B · 发布后被安装次数(catalog 源 +1 · 发布者可见数据)
+  installCount           Int       @default(0)
+  createdAt              DateTime  @default(now())
+  updatedAt              DateTime  @updatedAt
+  deletedAt              DateTime? // soft delete · 走回收站
+  trashPath              String? // 软删后 SKILL.md 目录在 trash 的实际位置
+
+  tenant        Tenant        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  workspace     Workspace?    @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  createdByUser User?         @relation("SkillCreator", fields: [createdByUserId], references: [id], onDelete: SetNull)
+  toggles       SkillToggle[]
+
+  @@unique([tenantId, scope, workspaceId, name])
+  @@index([tenantId, scope])
+  @@index([tenantId, deletedAt])
+  @@index([tenantId, publishedToTenantAt])
+  @@map("skills")
+}
+
+model SkillToggle {
+  id          String   @id @default(cuid())
+  skillId     String
+  userId      String? // null 表示"workspace 级默认"
+  workspaceId String? // 在哪个 workspace 内生效
+  enabled     Boolean  @default(true)
+  createdAt   DateTime @default(now())
+
+  skill Skill @relation(fields: [skillId], references: [id], onDelete: Cascade)
+
+  @@unique([skillId, userId, workspaceId])
+  @@map("skill_toggles")
+}
+
+// M8 · docs/14-memory.md §2
+// scope=workspace + userId=null → 共享 memory(参与 workspace AGENTS.md 合成)
+// scope=workspace + userId!=null → 个人偏好(走 efy-memory extension 拼到 systemPrompt)
+// kind=auto → 自动归档(M9 启用 LLM 摸要后填充);用户编辑后会被 service 改为 'manual'
+model Memory {
+  id              String    @id @default(cuid())
+  tenantId        String
+  scope           String // 'workspace'(M8 落地);'global' 留 schema 但 service 拒
+  workspaceId     String? // scope=workspace 必填
+  userId          String? // null = 共享;非 null = 个人偏好(personal)
+  kind            String    @default("manual") // 'manual' | 'auto'
+  category        String    @default("general") // general | task | preference | context | decision
+  title           String
+  content         String // markdown
+  weight          Int       @default(50) // 0-100,合成时 desc 排序
+  enabled         Boolean   @default(true)
+  source          String    @default("user_input") // user_input | extension_auto | imported
+  sourceConvId    String? // kind=auto 时指向来源 conversation
+  archivedAt      DateTime? // 软删除
+  createdByUserId String?
+  /// v0.2.1 M17 PR1 · workspace 相对路径 .efy/memories/<scope>/<slug>.md · null = 仅 DB
+  filePath        String?
+  /// v0.2.1 M17 PR1 · ok | error
+  syncStatus      String    @default("ok")
+  /// v0.2.1 M17 PR1 · syncStatus='error' 时填具体原因
+  syncError       String?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  tenant    Tenant     @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  workspace Workspace? @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  owner     User?      @relation("MemoryPersonalOwner", fields: [userId], references: [id], onDelete: Cascade)
+  createdBy User?      @relation("MemoryCreator", fields: [createdByUserId], references: [id], onDelete: SetNull)
+
+  @@index([tenantId, scope])
+  @@index([tenantId, workspaceId, userId])
+  @@index([tenantId, archivedAt])
+  @@map("memories")
+}
+
+/// docs/15-scheduler.md §3.1
+model ScheduledTask {
+  id                  String    @id @default(cuid())
+  tenantId            String
+  workspaceId         String
+  createdByUserId     String
+  name                String
+  description         String?
+  cronExpression      String // "0 9 * * *" / "@once" / "@hourly" / "@daily" / "@weekly"
+  scheduledAt         DateTime? // cronExpression='@once' 时必填
+  promptTemplate      String // 支持 {{date}} {{datetime}} {{user}} {{workspace}} {{lastResult}}
+  conversationMode    String // 'new' | 'continue'
+  continueConvId      String? // mode=continue 必填
+  thinkingLevel       String    @default("medium") // off | low | medium | high
+  timezone            String    @default("UTC")
+  enabled             Boolean   @default(true)
+  maxConcurrency      Int       @default(1)
+  retryAttempts       Int       @default(0)
+  autoArchiveAfterRun Boolean   @default(false) // new 模式跑完是否自动归档
+  lastRunAt           DateTime?
+  nextRunAt           DateTime? // 调度器写入,UI 展示
+  /// v0.2.1 M17 PR1 · workspace 相对路径 .efy/tasks/<slug>.md · null = 仅 DB(legacy / 未导出)
+  filePath            String?
+  /// v0.2.1 M17 PR1 · ok | error · file-watcher 同步时写入
+  syncStatus          String    @default("ok")
+  /// v0.2.1 M17 PR1 · syncStatus='error' 时填具体原因
+  syncError           String?
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+  deletedAt           DateTime? // 软删
+
+  tenant     Tenant          @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  workspace  Workspace       @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  createdBy  User            @relation("TaskCreator", fields: [createdByUserId], references: [id])
+  executions TaskExecution[]
+
+  @@index([tenantId, workspaceId, enabled])
+  @@index([nextRunAt])
+  @@index([tenantId, deletedAt])
+  @@map("scheduled_tasks")
+}
+
+/// docs/15-scheduler.md §3.1
+model TaskExecution {
+  id             String    @id @default(cuid())
+  taskId         String
+  conversationId String? // 触发关联到的 conversation
+  status         String // pending | running | succeeded | failed | timeout | aborted | skipped
+  startedAt      DateTime
+  finishedAt     DateTime?
+  durationMs     Int?
+  errorMessage   String?
+  promptUsed     String // 模板渲染后实际 prompt
+  outputSummary  String? // assistant.completed 前 500 字
+  raw            Json? // 详细轨迹,可选
+
+  task         ScheduledTask @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  conversation Conversation? @relation(fields: [conversationId], references: [id], onDelete: SetNull)
+
+  @@index([taskId, startedAt])
+  @@index([status, startedAt])
+  @@map("task_executions")
+}
+
+/// docs/15-scheduler.md · M9 PR4 · tenant 级 LLM 配置
+/// 注意:此表只用于 auto-archive memory(efy-memory extension)的摸要 LLM;
+/// 与 RuntimeConfig(Pi 进程 per-user 配置)不同。
+model TenantLlmConfig {
+  tenantId     String   @id
+  /// 目前固定 'openai-compatible';未来若支持 anthropic 原生可扩展
+  llmProvider  String   @default("openai-compatible")
+  /// 如 "https://api.openai.com/v1" / "https://api.deepseek.com/v1" / "https://api.moonshot.cn/v1"
+  llmBaseUrl   String?
+  /// AES-256-GCM 加密:iv.tag.ciphertext (base64url),由 crypto.util 加解密
+  llmApiKey    String?
+  /// 模型 ID,如 "claude-haiku-4-5" / "gpt-4o-mini" / "deepseek-chat" / "moonshot-v1-8k"
+  llmModel     String?
+  /// M10.5 · Tavily Search API key(AES-256-GCM 加密 iv.tag.ct base64url)· 供系统级 web-search skill 用
+  /// spawn Pi 时解密 → 注入 EFY_TAVILY_API_KEY env;SKILL.md 教 LLM 用 bash + curl 调 https://api.tavily.com/search
+  tavilyApiKey String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@map("tenant_llm_configs")
+}
+
+/// docs/v0.2/20-memory.md §3.1 · v0.2 M13 · per-tenant memory provider 配置
+/// 注:此表只用于跨会话记忆 provider 选择(builtin / mem0 / honcho / supermemory);
+/// 与 TenantLlmConfig(auxiliary LLM 摘要)和 RuntimeConfig(Pi 进程)不同。
+model TenantMemoryConfig {
+  tenantId     String   @id
+  /// 'builtin' | 'mem0' | 'honcho' | 'supermemory'
+  providerKind String   @default("builtin")
+  /// AES-256-GCM 加密:iv.tag.ciphertext (base64url),红线 34 复用通道;
+  /// providerKind='builtin' 通常为 null。
+  apiKeyCipher String?
+  /// provider 侧的隔离 ID(如 mem0 organization_id / honcho workspace_id)
+  namespaceId  String?
+  enabled      Boolean  @default(true)
+  /// provider 特定参数(JSON)
+  extraConfig  Json?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@map("tenant_memory_configs")
+}
+
+/// docs/v0.2/23-mcp-bridge.md §3.1 · v0.2.2 M15 PR1 · per-tenant 多 MCP server 配置
+/// admin 在 /settings?tab=integrations 配 GitHub / Slack 等外部 MCP server;
+/// envVars AES-256-GCM 加密(红线 34/46 复用)· enabledTools 白名单(红线 47)。
+model McpServerConfig {
+  id            String   @id @default(cuid())
+  tenantId      String
+  /// 显示名:"GitHub" / "Slack"
+  name          String
+  /// 唯一标识:github / slack(per tenant)· 用于 Pi tool 名前缀 `mcp_<slug>_<tool>`
+  slug          String
+  /// "stdio" | "sse"
+  transport     String
+  /// stdio: 启动命令 e.g. "npx"
+  command       String?
+  /// stdio: 命令参数 e.g. ["-y", "@modelcontextprotocol/server-github"]
+  args          String[] @default([])
+  /// sse: 远程 URL
+  url           String?
+  /// 注入到 stdio 子进程的 env(整个 JSON 对象 AES-GCM 加密为 string · 解密后 JSON.parse)
+  /// 格式:`iv.tag.ct` base64url · 与 crypto.util 一致
+  envVarsCipher String?
+  /// 严格白名单 tool 名(空数组 = 未策划 · 任何调用都 403 · admin 必须显式勾选)
+  /// (红线 47 · PR3 起严格化 · 避免 admin 创建 server 后无意识全开放)
+  enabledTools  String[] @default([])
+  /// "active" | "disabled"
+  status        String   @default("active")
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, slug])
+  @@index([tenantId])
+  @@map("mcp_server_configs")
+}

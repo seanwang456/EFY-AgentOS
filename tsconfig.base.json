@@ -1,0 +1,32 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2022"],
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "esModuleInterop": true,
+    "allowSyntheticDefaultImports": true,
+    "resolveJsonModule": true,
+    "isolatedModules": true,
+    "strict": true,
+    "noImplicitOverride": true,
+    "noUncheckedIndexedAccess": true,
+    "forceConsistentCasingInFileNames": true,
+    "skipLibCheck": true,
+    "declaration": true,
+    "declarationMap": true,
+    "sourceMap": true,
+    "incremental": true,
+    "baseUrl": ".",
+    "paths": {
+      "@efy/shared": ["packages/shared/src"],
+      "@efy/shared/*": ["packages/shared/src/*"],
+      "@efy/db": ["packages/db/src"],
+      "@efy/db/*": ["packages/db/src/*"],
+      "@efy/pi-runtime": ["packages/pi-runtime/src"],
+      "@efy/pi-runtime/*": ["packages/pi-runtime/src/*"],
+      "@efy/storage": ["packages/storage/src"],
+      "@efy/storage/*": ["packages/storage/src/*"]
+    }
+  }
+}
